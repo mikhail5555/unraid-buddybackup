@@ -14,7 +14,7 @@
   <!ENTITY emhttp        "/usr/local/emhttp/plugins/&name;">
   <!ENTITY pkgPath       "/boot/config/plugins/&name;">
   <!ENTITY pkgName       "&name;.txz">
-  <!ENTITY pkgMD5        "9ad4447bfa27739c3a8f65e4d201404c">
+  <!ENTITY pkgMD5        "aef4db60236e5675de3a35e2f74b0ad9">
 ]>
 
 <PLUGIN  name="&name;"
