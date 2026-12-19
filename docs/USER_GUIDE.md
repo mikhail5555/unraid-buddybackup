@@ -348,6 +348,15 @@ Configures your Unraid server to receive incoming backups from buddies or extern
   > Disabling immutability allows received datasets to mount directly into `/mnt/...`, enables write access, and allows binary execution. Only disable this if you fully trust the sender and understand the security and data integrity risks.
 - **Snapshot retention**: Local Sanoid policy for how long to keep your buddy's snapshots (Hourly, Daily, Weekly, Monthly, Yearly).
 
+#### Dedicated SSH server
+
+By default buddies connect to a dedicated SSH server on port `2222` instead of Unraid's main SSH server, the same one `root` logs in on. Buddies must set this port as the **SSH port** of their backup destination.
+
+- **Enable** (default: `Yes`): When `Yes`, BuddyBackup starts a second `sshd` (process name `buddybackup-ssh`) while at least one buddy is enabled. It only accepts the `buddybackup` user, with public keys from the root-owned `/etc/ssh/buddybackup/authorized_keys`, so every login still goes through `restrict_zfs`. Root login, passwords, TTYs, forwarding and SFTP are disabled. While enabled, the main SSH server keeps the `buddybackup` account but a global `DenyUsers buddybackup` line at the top of its `sshd_config` blocks it. When `No`, that line is removed and buddies use the main SSH server as before.
+- **Port** (default: `2222`): An unprivileged port (`1024`–`65535`) that differs from the main SSH port. Buddies set this as the **SSH port** of their backup destination. Expose only this port to buddies, e.g. with a Tailscale ACL or firewall rule.
+
+The host key is generated once and stored on the flash drive (`/boot/config/plugins/buddybackup/dedicated_sshd_host_ed25519_key`), so buddies keep a stable host key across reboots. The server listens on all interfaces. Every change to either SSH configuration is checked with `sshd -t` before it is applied or reloaded; a rejected change leaves the running configuration untouched. Errors (invalid port, port in use, rejected configuration) are reported as notifications and in the **Log** tab.
+
 > [!NOTE]
 > **Receiving from TrueNAS SCALE or Proxmox VE?**  
 > Sudo mode is not supported on Unraid (`restrict_zfs` blocks `sudo`). In TrueNAS, keep **Use Sudo For ZFS Commands** unchecked and **Snapshot Retention Policy** set to **None** (destructive `zfs destroy` is rejected on Unraid; Unraid Sanoid manages retention locally).

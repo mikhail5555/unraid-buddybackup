@@ -481,6 +481,51 @@ _(Configure incoming backups from your buddies. When enabled, each buddy can rep
     <?php buddy_entry("", null); ?>
 </div>
 
+<?php
+  $dedicated_sshd_enabled = ($cfg['ReceiveDedicatedSSH'] ?? 'yes') === 'yes';
+  $dedicated_sshd_port = $cfg['ReceiveDedicatedSSHPort'] ?? '2222';
+  $dedicated_sshd_pid = trim((string)@file_get_contents('/var/run/buddybackup-sshd.pid'));
+  $dedicated_sshd_running = (ctype_digit($dedicated_sshd_pid) and trim((string)@file_get_contents("/proc/$dedicated_sshd_pid/comm")) === 'buddybackup-ssh');
+?>
+<form id="buddybackup-dedicated-sshd" method="POST" action="/update.php" target="progressFrame" style="margin-top: 20px;">
+<input type="hidden" name="#file" value="<?=$plugin?>/<?=$plugin?>.cfg" <?=$disabled?>>
+<input type="hidden" name="#command" value="<?=$rc_script?>" <?=$disabled?>>
+<input type="hidden" name="#arg[1]" value="update" <?=$disabled?>>
+
+<div class="buddybackup-col-header"><?=_('Dedicated SSH server')?></div>
+<div class="buddybackup-field-note" style="margin-bottom: 12px;"><?=_('Run a separate SSH server that only accepts the buddybackup user, so buddies never need access to the main SSH port that root logs in on. While enabled, the main SSH server denies the buddybackup user. Buddies must set this port in their backup destination.')?></div>
+
+<dl class="buddybackup-form-dl">
+    <dt><?=_('Enable')?>:</dt>
+    <dd>
+        <select name="ReceiveDedicatedSSH" class="align" <?=$disabled?>>
+            <?=mk_option($cfg['ReceiveDedicatedSSH'] ?? 'yes', "no", _("No"));?>
+            <?=mk_option($cfg['ReceiveDedicatedSSH'] ?? 'yes', "yes", _("Yes"));?>
+        </select>
+        <?php if ($dedicated_sshd_enabled): ?>
+        <div class="buddybackup-field-note <?=$dedicated_sshd_running ? 'green-text' : 'red-text'?>">
+            <i class="fa fa-circle buddybackup-status-dot"></i>
+            <?=$dedicated_sshd_running ? sprintf(_('Running on port %s'), htmlspecialchars($dedicated_sshd_port)) : _('Not running. It starts when at least one buddy is enabled; see the Log tab for errors.')?>
+        </div>
+        <?php endif; ?>
+    </dd>
+</dl>
+
+<dl class="buddybackup-form-dl">
+    <dt><?=_('Port')?>:</dt>
+    <dd>
+        <input type="number" min="1024" max="65535" name="ReceiveDedicatedSSHPort" class="align narrow" value="<?=htmlspecialchars($dedicated_sshd_port)?>" <?=$disabled?>>
+        <div class="buddybackup-field-note"><?=_('Unprivileged port (1024-65535) that differs from the main SSH port. Expose only this port to buddies (e.g. with a Tailscale ACL or firewall rule).')?></div>
+    </dd>
+</dl>
+
+<div class="buddybackup-card-actions" style="margin-top: 12px;">
+    <div class="buddybackup-card-actions-left">
+        <input type="submit" name="#apply" value="<?=_('Apply')?>" <?=$disabled?>>
+    </div>
+</div>
+</form>
+
 <div style="margin-top: 20px; padding: 12px 14px; background: rgba(0,0,0,0.12); border: 1px solid rgba(128,128,128,0.2); border-radius: 4px;">
     <div style="font-weight: 600; font-size: 12px; margin-bottom: 4px; display: flex; align-items: center; justify-content: space-between;">
         <span><i class="fa fa-server"></i> _(Pushing from TrueNAS SCALE, Proxmox VE, or Linux to this server?)_</span>

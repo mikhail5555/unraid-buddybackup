@@ -787,35 +787,152 @@ reload_sshd() {
     fi
 }
 
-setup_buddy_user() {
-    local sshd_config_checksum_before
-    sshd_config_checksum_before=$(md5sum "${sshd_config}" 2>/dev/null | awk '{print $1}')
+dedicated_sshd_enabled() {
+    [[ "${ReceiveDedicatedSSH:-yes}" == "yes" ]]
+}
 
-    # add buddybackup to "AllowUsers list" in sshd_config if AllowUsers exists
-    # note: This probably makes it incompatible with other plugins that modify this line, such as "SSH Config Tool" by DocGyver
-    local grepped=$(grep "AllowUsers.*${username}" "${sshd_config}")
-    local trimmed=$(echo "${grepped}" | sed 's/^[ \t]*//')
-    if [[ ! $grepped ]] || [[ $trimmed == "#"* ]]; then
-        sed -i 's/^#\?AllowUsers .*/AllowUsers root/' "${sshd_config}"
-        sed -i 's/^#\?AllowUsers \(.*\)/AllowUsers \1 '${username}'/' "${sshd_config}"
+report_receiver_ssh_error() {
+    local err="BuddyBackup: $1"
+    logger -t "${plugin}" "${err}"
+    append_to_buddybackup_log "${err}"
+    unraid_notify "${err}" "alert"
+}
+
+stage_main_sshd_config() {
+    local staged
+    staged=$(mktemp "${TMPDIR:-/tmp}/buddybackup-sshd_config.XXXXXX") || return 1
+    cat "${sshd_config}" > "${staged}" 2>/dev/null
+    echo "${staged}"
+}
+
+commit_main_sshd_config() {
+    local staged="$1"
+    if cmp -s "${staged}" "${sshd_config}"; then
+        rm -f "${staged}"
+        return 0
     fi
 
-    # Add own section to sshd_config for buddybackup to try avoid having unraid updates break buddybackup auth
-    if ! grep -Eq "^[[:space:]]*Match[[:space:]]+User[[:space:]]+${username}([[:space:]]|$)" "${sshd_config}"; then
-        cat <<EOF >> "${sshd_config}"
+    local validation_output
+    if ! validation_output=$("${main_sshd_bin}" -t -f "${staged}" 2>&1); then
+        report_receiver_ssh_error "Change to ${sshd_config} rejected by sshd, file left unchanged: ${validation_output}"
+        rm -f "${staged}"
+        return 1
+    fi
+
+    # Overwrite in place: on Unraid 7.1+ the file lives on the FAT flash drive.
+    cat "${staged}" > "${sshd_config}"
+    rm -f "${staged}"
+    reload_sshd
+}
+
+append_main_sshd_buddy_block() {
+    local file="$1"
+    if [[ -s "${file}" ]] && [[ -n "$(tail -c 1 "${file}")" ]]; then
+        echo >> "${file}"
+    fi
+    cat <<EOF >> "${file}"
 Match User ${username}
     PasswordAuthentication no
     ChallengeResponseAuthentication no
     PubkeyAuthentication yes
     AuthorizedKeysFile    .ssh/authorized_keys
 EOF
+}
+
+remove_main_sshd_buddy_block() {
+    local file="$1"
+    if grep -Eq "^[[:space:]]*Match[[:space:]]+User[[:space:]]+${username}([[:space:]]|$)" "${file}"; then
+        awk -v user="${username}" '
+        BEGIN { skip=0 }
+        $0 ~ "^[[:space:]]*Match[[:space:]]+User[[:space:]]+"user"([[:space:]]|$)" { skip=1; next }
+        skip {
+            if ($0 !~ /^(\t|    )/) { skip=0 } else { next }
+        }
+        { print }
+        ' "${file}" > "${file}.next" && mv "${file}.next" "${file}"
+    fi
+}
+
+remove_buddy_from_main_allow_users() {
+    # Drops "buddybackup" and "buddybackup@host" entries, matched as whole fields.
+    # A line that would be left without users is kept: a bare "AllowUsers" is a fatal sshd_config error.
+    local file="$1"
+    awk -v user="${username}" '
+    /^[[:space:]]*AllowUsers[[:space:]]/ {
+        match($0, /^[[:space:]]*/)
+        indent = substr($0, 1, RLENGTH)
+        kept = ""; kept_count = 0; removed = 0
+        for (i = 2; i <= NF; i++) {
+            if ($i == user || index($i, user "@") == 1) { removed = 1; continue }
+            kept = kept " " $i
+            kept_count++
+        }
+        if (removed && kept_count > 0) { print indent $1 kept; next }
+    }
+    { print }
+    ' "${file}" > "${file}.next" && mv "${file}.next" "${file}"
+}
+
+main_sshd_has_buddy_deny() {
+    grep -qx "DenyUsers ${username}" "$1"
+}
+
+add_main_sshd_buddy_deny() {
+    # Global keywords must precede every Match block; the top of the file always qualifies.
+    local file="$1"
+    {
+        echo "${main_sshd_deny_marker}"
+        echo "DenyUsers ${username}"
+        cat "${file}"
+    } > "${file}.next" && mv "${file}.next" "${file}"
+}
+
+remove_main_sshd_buddy_deny() {
+    local file="$1"
+    grep -vx -e "${main_sshd_deny_marker}" -e "DenyUsers ${username}" "${file}" > "${file}.next" || true
+    mv "${file}.next" "${file}"
+}
+
+sync_buddy_on_main_sshd() {
+    local staged
+    staged=$(stage_main_sshd_config) || return 1
+
+    # add buddybackup to "AllowUsers list" in sshd_config if AllowUsers exists
+    # note: This probably makes it incompatible with other plugins that modify this line, such as "SSH Config Tool" by DocGyver
+    local grepped=$(grep "AllowUsers.*${username}" "${staged}")
+    local trimmed=$(echo "${grepped}" | sed 's/^[ \t]*//')
+    if [[ ! $grepped ]] || [[ $trimmed == "#"* ]]; then
+        sed -i 's/^#\?AllowUsers .*/AllowUsers root/' "${staged}"
+        sed -i 's/^#\?AllowUsers \(.*\)/AllowUsers \1 '${username}'/' "${staged}"
+    fi
+
+    # Add own section to sshd_config for buddybackup to try avoid having unraid updates break buddybackup auth
+    if ! grep -Eq "^[[:space:]]*Match[[:space:]]+User[[:space:]]+${username}([[:space:]]|$)" "${staged}"; then
+        append_main_sshd_buddy_block "${staged}"
+    fi
+
+    if dedicated_sshd_enabled; then
+        main_sshd_has_buddy_deny "${staged}" || add_main_sshd_buddy_deny "${staged}"
+    else
+        main_sshd_has_buddy_deny "${staged}" && remove_main_sshd_buddy_deny "${staged}"
     fi
 
     # Only restart sshd when the config actually changed; an unconditional
     # restart on every update is unnecessary and trips the pid file race above.
-    if [[ "$(md5sum "${sshd_config}" 2>/dev/null | awk '{print $1}')" != "${sshd_config_checksum_before}" ]]; then
-        reload_sshd
-    fi
+    commit_main_sshd_config "${staged}"
+}
+
+remove_buddy_from_main_sshd() {
+    local staged
+    staged=$(stage_main_sshd_config) || return 1
+    remove_main_sshd_buddy_block "${staged}"
+    remove_buddy_from_main_allow_users "${staged}"
+    remove_main_sshd_buddy_deny "${staged}"
+    commit_main_sshd_config "${staged}"
+}
+
+setup_buddy_user() {
+    sync_buddy_on_main_sshd || true
 
     # Ensure user exists; create if missing
     if ! id "${username}" >/dev/null 2>&1; then
@@ -1004,30 +1121,7 @@ enable_backups_from_buddy() {
 }
 
 disable_backups_from_buddy() {
-    local sshd_config_checksum_before
-    sshd_config_checksum_before=$(md5sum "${sshd_config}" 2>/dev/null | awk '{print $1}')
-
-    # Remove "Match User buddybackup" section from sshd_config
-    if grep -Eq "^[[:space:]]*Match[[:space:]]+User[[:space:]]+${username}([[:space:]]|$)" "${sshd_config}"; then
-        awk -v user="${username}" '
-        BEGIN { skip=0 }
-        $0 ~ "^[[:space:]]*Match[[:space:]]+User[[:space:]]+"user"([[:space:]]|$)" { skip=1; next }
-        skip {
-            if ($0 !~ /^(\t|    )/) { skip=0 } else { next }
-        }
-        { print }
-        ' "${sshd_config}" | tee "${sshd_config}.tmp" > /dev/null && mv "${sshd_config}.tmp" "${sshd_config}"
-    fi
-
-    # remove buddybackup from "AllowUsers list" in sshd_config
-    if grep -q "AllowUsers.*${username}" "${sshd_config}"; then
-        sed -i '/^[[:space:]#]*AllowUsers/ s/ '${username}'\b//' "${sshd_config}"
-    fi
-
-    # Only restart sshd when the config actually changed
-    if [[ "$(md5sum "${sshd_config}" 2>/dev/null | awk '{print $1}')" != "${sshd_config_checksum_before}" ]]; then
-        reload_sshd
-    fi
+    remove_buddy_from_main_sshd || true
 
     rm -r "/home/${username}" >/dev/null 2>&1
 
@@ -1046,6 +1140,149 @@ disable_backups_from_buddy() {
 
     userdel "${username}" >/dev/null 2>&1
     groupdel "${username}" >/dev/null 2>&1 || true
+}
+
+main_sshd_port() {
+    local port=""
+    if [[ -f "${unraid_ident_cfg}" ]]; then
+        port=$(sed -n 's/^PORTSSH="\{0,1\}\([0-9]*\).*/\1/p' "${unraid_ident_cfg}" | head -n 1)
+    fi
+    echo "${port:-22}"
+}
+
+dedicated_sshd_port_valid() {
+    local port="$1"
+    [[ "${port}" =~ ^[1-9][0-9]{3,4}$ ]] && (( port >= 1024 && port <= 65535 )) && [[ "${port}" != "$(main_sshd_port)" ]]
+}
+
+dedicated_sshd_config_content() {
+    local port="$1"
+    cat <<EOF
+# Generated by BuddyBackup. Manual changes are overwritten.
+Port ${port}
+HostKey ${dedicated_sshd_host_key}
+PidFile ${dedicated_sshd_pidfile}
+AllowUsers ${username}
+PermitRootLogin no
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+AuthorizedKeysFile ${dedicated_sshd_authorized_keys}
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PermitTTY no
+PermitUserRC no
+PermitUserEnvironment no
+AllowAgentForwarding no
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+X11Forwarding no
+PermitTunnel no
+GatewayPorts no
+MaxAuthTries 3
+LoginGraceTime 30
+EOF
+}
+
+dedicated_sshd_listener_pid() {
+    # Only the listener writes the pid file. Per-connection processes share its name on
+    # OpenSSH < 9.8, so a process-table lookup could pick a session instead.
+    local pid
+    pid=$(cat "${dedicated_sshd_pidfile}" 2>/dev/null)
+    if [[ "${pid}" =~ ^[0-9]+$ ]] && [[ "$(cat "${proc_root}/${pid}/comm" 2>/dev/null)" == "${dedicated_sshd_name}" ]]; then
+        echo "${pid}"
+    fi
+}
+
+ensure_dedicated_sshd_host_key() {
+    # The key lives on the flash drive so buddies keep a stable host key across reboots.
+    # The flash drive is FAT and cannot hold 0600, so sshd reads a copy from RAM.
+    if [[ ! -s "${dedicated_sshd_host_key_store}" ]]; then
+        rm -f "${dedicated_sshd_host_key_store}" "${dedicated_sshd_host_key_store}.pub"
+        ssh-keygen -q -t ed25519 -N '' -C "${dedicated_sshd_name}" -f "${dedicated_sshd_host_key_store}" >/dev/null 2>&1 || return 1
+    fi
+    install -m 600 "${dedicated_sshd_host_key_store}" "${dedicated_sshd_host_key}"
+}
+
+stop_dedicated_sshd() {
+    local pid attempt
+    pid=$(dedicated_sshd_listener_pid)
+    if [[ -n "${pid}" ]]; then
+        kill "${pid}" 2>/dev/null || true
+        for attempt in 1 2 3 4 5; do
+            [[ -z "$(dedicated_sshd_listener_pid)" ]] && break
+            sleep 1
+        done
+    fi
+    rm -f "${dedicated_sshd_pidfile}" "${dedicated_sshd_bin}"
+    rm -rf "${dedicated_sshd_dir}"
+}
+
+sync_dedicated_sshd() {
+    if ! dedicated_sshd_enabled; then
+        stop_dedicated_sshd
+        return 0
+    fi
+
+    local port="${ReceiveDedicatedSSHPort:-2222}"
+    if ! dedicated_sshd_port_valid "${port}"; then
+        report_receiver_ssh_error "Dedicated SSH server: port '${port}' must be an unprivileged port (1024-65535) not used by the main SSH server. Server stopped."
+        stop_dedicated_sshd
+        return 1
+    fi
+
+    # 755: sshd reads the authorized keys file as the buddy user. Host key and config stay 600.
+    mkdir -p "${dedicated_sshd_dir}"
+    chmod 755 "${dedicated_sshd_dir}"
+    if ! ensure_dedicated_sshd_host_key; then
+        report_receiver_ssh_error "Dedicated SSH server: could not create the host key. Server stopped."
+        stop_dedicated_sshd
+        return 1
+    fi
+    if [[ ! -f "${dedicated_sshd_authorized_keys}" ]]; then
+        install -m 644 /dev/null "${dedicated_sshd_authorized_keys}"
+    fi
+    ln -sfn /usr/sbin/sshd "${dedicated_sshd_bin}"
+
+    local pid
+    pid=$(dedicated_sshd_listener_pid)
+
+    local desired_config staged_config="${dedicated_sshd_config}.new"
+    desired_config=$(dedicated_sshd_config_content "${port}")
+    if [[ -n "${pid}" ]] && [[ "$(cat "${dedicated_sshd_config}" 2>/dev/null)" == "${desired_config}" ]]; then
+        return 0
+    fi
+
+    # Every start and reload uses a config that sshd -t accepted.
+    printf '%s\n' "${desired_config}" > "${staged_config}"
+    chmod 600 "${staged_config}"
+    local validation_output
+    if ! validation_output=$("${dedicated_sshd_bin}" -t -f "${staged_config}" 2>&1); then
+        rm -f "${staged_config}"
+        if [[ -n "${pid}" ]]; then
+            report_receiver_ssh_error "Dedicated SSH server: new configuration rejected by sshd, still running with the previous one: ${validation_output}"
+        else
+            report_receiver_ssh_error "Dedicated SSH server: configuration rejected by sshd, not started: ${validation_output}"
+            stop_dedicated_sshd
+        fi
+        return 1
+    fi
+    mv "${staged_config}" "${dedicated_sshd_config}"
+
+    if [[ -n "${pid}" ]]; then
+        # SIGHUP makes sshd re-exec with the new config, which also rebinds a changed port.
+        kill -HUP "${pid}" 2>/dev/null || true
+    else
+        "${dedicated_sshd_bin}" -f "${dedicated_sshd_config}" >/dev/null 2>&1 || true
+    fi
+
+    sleep 1
+    if [[ -z "$(dedicated_sshd_listener_pid)" ]]; then
+        report_receiver_ssh_error "Dedicated SSH server: sshd did not start on port ${port}. Check the system log; the port may already be in use."
+        stop_dedicated_sshd
+        return 1
+    fi
+    logger -t "${plugin}" "Dedicated SSH server listening on port ${port}"
 }
 
 remove_cron_files() {
@@ -2578,6 +2815,7 @@ get_buddy_used_size() {
 }
 
 uninstall() {
+    stop_dedicated_sshd
     disable_backups_from_buddy
     remove_cron_files
     clear_known_hosts
@@ -2611,6 +2849,18 @@ plugin_path="${plugin_path:-/boot/config/plugins/${plugin}}"
 ssh_key_path="${plugin_path}/buddybackup_sender_key"
 ssh_known_hosts_path="${plugin_path}/buddybackup_known_hosts"
 legacy_root_known_hosts_path="/root/.ssh/known_hosts"
+main_sshd_bin="/usr/sbin/sshd"
+main_sshd_deny_marker="# BuddyBackup: buddies must use the dedicated SSH server"
+proc_root="/proc"
+dedicated_sshd_name="buddybackup-ssh"
+dedicated_sshd_bin="/usr/local/sbin/${dedicated_sshd_name}"
+dedicated_sshd_dir="/etc/ssh/buddybackup"
+dedicated_sshd_config="${dedicated_sshd_dir}/sshd_config"
+dedicated_sshd_authorized_keys="${dedicated_sshd_dir}/authorized_keys"
+dedicated_sshd_host_key="${dedicated_sshd_dir}/ssh_host_ed25519_key"
+dedicated_sshd_host_key_store="${plugin_path}/dedicated_sshd_host_ed25519_key"
+dedicated_sshd_pidfile="/var/run/buddybackup-sshd.pid"
+unraid_ident_cfg="/boot/config/ident.cfg"
 empath="${empath:-/usr/local/emhttp/plugins/buddybackup}"
 sanoid_bin="${sanoid_bin:-${empath}/deps/sanoid}"
 syncoid_bin="${empath}/deps/syncoid"
@@ -2671,6 +2921,13 @@ case "$1" in
     ('disable_backups_from_buddy')
         disable_backups_from_buddy
     ;;
+    ('sync_dedicated_sshd')
+        sync_dedicated_sshd
+        exit $?
+    ;;
+    ('stop_dedicated_sshd')
+        stop_dedicated_sshd
+    ;;
     ('clear_known_hosts')
         clear_known_hosts
     ;;
@@ -2678,5 +2935,5 @@ case "$1" in
 		uninstall
 	;;
 	(*)
-        echo "usage $0 update|run_sanoid_cron|preflight_send_backup|send_backup|send_local_backup|create_snapshot_and_send|run_snapshot_post_hook_and_trigger|test_connection|test_generic_connection|get_available_snapshots|get_buddy_used_size|restore_snapshot|setup_buddy_user|allow_buddy_dataset|enable_backups_from_buddy|disable_backups_from_buddy|clear_known_hosts|uninstall"
+        echo "usage $0 update|run_sanoid_cron|preflight_send_backup|send_backup|send_local_backup|create_snapshot_and_send|run_snapshot_post_hook_and_trigger|test_connection|test_generic_connection|get_available_snapshots|get_buddy_used_size|restore_snapshot|setup_buddy_user|allow_buddy_dataset|enable_backups_from_buddy|disable_backups_from_buddy|sync_dedicated_sshd|stop_dedicated_sshd|clear_known_hosts|uninstall"
 esac

@@ -70,8 +70,27 @@ sub extract_bash_function {
 
 my $content = slurp($rc_script);
 
-my $setup_buddy_user_code = extract_bash_function($content, 'setup_buddy_user');
-my $disable_backups_code  = extract_bash_function($content, 'disable_backups_from_buddy');
+my $main_sshd_helpers_code = join "\n",
+    'plugin="buddybackup"',
+    'ReceiveDedicatedSSH="no"',
+    'main_sshd_bin="true"',
+    q{main_sshd_deny_marker="# BuddyBackup: buddies must use the dedicated SSH server"},
+    map { extract_bash_function($content, $_) } qw(
+        dedicated_sshd_enabled
+        report_receiver_ssh_error
+        stage_main_sshd_config
+        commit_main_sshd_config
+        append_main_sshd_buddy_block
+        remove_main_sshd_buddy_block
+        remove_buddy_from_main_allow_users
+        main_sshd_has_buddy_deny
+        add_main_sshd_buddy_deny
+        remove_main_sshd_buddy_deny
+        sync_buddy_on_main_sshd
+        remove_buddy_from_main_sshd
+    );
+my $setup_buddy_user_code = $main_sshd_helpers_code . "\n" . extract_bash_function($content, 'setup_buddy_user');
+my $disable_backups_code  = $main_sshd_helpers_code . "\n" . extract_bash_function($content, 'disable_backups_from_buddy');
 my $reload_sshd_code      = extract_bash_function($content, 'reload_sshd');
 my $sshd_is_running_code  = extract_bash_function($content, 'sshd_is_running');
 
@@ -93,11 +112,12 @@ subtest 'static analysis: restarting sshd must not race OpenSSH pid file handlin
 
 subtest 'static analysis: sshd_config edits restart sshd only on actual change' => sub {
     unlike($content, qr/\brestart_sshd\b/, 'no unconditional restart flag remains');
-    like($setup_buddy_user_code, qr/sshd_config_checksum_before/, 'setup_buddy_user remembers the config before editing');
-    like($setup_buddy_user_code, qr/md5sum/, 'setup_buddy_user compares the config after editing');
-    like($setup_buddy_user_code, qr/reload_sshd/, 'setup_buddy_user restarts via the shared helper');
-    like($disable_backups_code, qr/sshd_config_checksum_before/, 'disable_backups_from_buddy remembers the config before editing');
-    like($disable_backups_code, qr/md5sum/, 'disable_backups_from_buddy compares the config after editing');
+    my $commit_code = extract_bash_function($content, 'commit_main_sshd_config');
+    like($commit_code, qr/cmp -s "\$\{staged\}" "\$\{sshd_config\}"/, 'commit compares the staged copy with the live config');
+    like($commit_code, qr/-t -f "\$\{staged\}"/, 'commit validates the staged copy with sshd -t before applying it');
+    like($commit_code, qr/reload_sshd/, 'commit restarts via the shared helper');
+    like(extract_bash_function($content, 'sync_buddy_on_main_sshd'), qr/commit_main_sshd_config/, 'setup path commits through the validating helper');
+    like(extract_bash_function($content, 'remove_buddy_from_main_sshd'), qr/commit_main_sshd_config/, 'disable path commits through the validating helper');
     like($setup_buddy_user_code, qr/Match\[\[:space:\]\]\+User/, 'Match User detection tolerates whitespace variants');
 };
 

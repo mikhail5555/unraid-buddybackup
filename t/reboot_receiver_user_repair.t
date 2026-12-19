@@ -64,8 +64,27 @@ sub extract_bash_function {
     die "Could not extract function $func_name";
 }
 
-my $setup_buddy_user_code = extract_bash_function($content, 'setup_buddy_user');
-my $disable_backups_code  = extract_bash_function($content, 'disable_backups_from_buddy');
+my $main_sshd_helpers_code = join "\n",
+    'plugin="buddybackup"',
+    'ReceiveDedicatedSSH="no"',
+    'main_sshd_bin="true"',
+    q{main_sshd_deny_marker="# BuddyBackup: buddies must use the dedicated SSH server"},
+    map { extract_bash_function($content, $_) } qw(
+        dedicated_sshd_enabled
+        report_receiver_ssh_error
+        stage_main_sshd_config
+        commit_main_sshd_config
+        append_main_sshd_buddy_block
+        remove_main_sshd_buddy_block
+        remove_buddy_from_main_allow_users
+        main_sshd_has_buddy_deny
+        add_main_sshd_buddy_deny
+        remove_main_sshd_buddy_deny
+        sync_buddy_on_main_sshd
+        remove_buddy_from_main_sshd
+    );
+my $setup_buddy_user_code = $main_sshd_helpers_code . "\n" . extract_bash_function($content, 'setup_buddy_user');
+my $disable_backups_code  = $main_sshd_helpers_code . "\n" . extract_bash_function($content, 'disable_backups_from_buddy');
 
 subtest 'static analysis: self-healing receiver user and group setup' => sub {
     # 1. Verify self-healing group logic

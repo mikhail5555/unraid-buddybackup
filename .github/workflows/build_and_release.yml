@@ -1,0 +1,95 @@
+name: Build and Release Plugin
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Plugin version, e.g. 2026.12.19 or 2026.12.19a. Must be newer than the installed version."
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate version
+        run: |
+          if [[ ! "${VERSION}" =~ ^20[0-9]{2}\.[0-9]{2}\.[0-9]{2}[a-z]?$ ]]; then
+            echo "::error::Version must look like 2026.12.19 or 2026.12.19a"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/${VERSION}" >/dev/null; then
+            echo "::error::Tag ${VERSION} already exists"
+            exit 1
+          fi
+
+      - name: Build buddybackup.txz
+        run: |
+          staging=$(mktemp -d)
+          cp -r src/. "${staging}/"
+          find "${staging}" \( -name '._*' -o -name '.DS_Store' \) -delete
+          chmod -R 755 "${staging}"
+          (
+            cd "${staging}"
+            shopt -s dotglob nullglob
+            entries=(*)
+            tar --owner=0 --group=0 -cJf "${GITHUB_WORKSPACE}/buddybackup.txz" "${entries[@]}"
+          )
+
+      - name: Verify package layout
+        run: |
+          tar --numeric-owner -tvJf buddybackup.txz > listing.txt
+          tar -tJf buddybackup.txz > members.txt
+          if grep -q '^\./' members.txt; then
+            echo "::error::Package members must not start with ./"
+            exit 1
+          fi
+          if ! awk '$2 != "0/0" { bad=1 } END { exit bad }' listing.txt; then
+            echo "::error::Package members must be owned by root"
+            exit 1
+          fi
+          if ! grep -qx 'usr/local/emhttp/plugins/buddybackup/scripts/rc.buddybackup' members.txt; then
+            echo "::error::rc.buddybackup missing from package"
+            exit 1
+          fi
+          rm listing.txt members.txt
+
+      - name: Point the plugin at this repository and set version and checksum
+        run: |
+          md5=$(md5sum buddybackup.txz | cut -d' ' -f1)
+          raw_url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/heads/\&branch;"
+          release_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/\&version;"
+          sed -i \
+            -e "s|<!ENTITY version .*|<!ENTITY version      \"${VERSION}\">|" \
+            -e "s|<!ENTITY branch .*|<!ENTITY branch       \"${GITHUB_REF_NAME}\">|" \
+            -e "s|<!ENTITY gitURL .*|<!ENTITY gitURL       \"${raw_url}\">|" \
+            -e "s|<!ENTITY gitRelURL .*|<!ENTITY gitRelURL    \"${release_url}\">|" \
+            -e "s|<!ENTITY pkgMD5 .*|<!ENTITY pkgMD5        \"${md5}\">|" \
+            -e "s|^###Unreleased\$|###${VERSION}|" \
+            buddybackup.plg
+          grep -E '<!ENTITY (version|branch|gitURL|gitRelURL|pkgMD5) ' buddybackup.plg
+          sudo apt-get install -y -qq libxml2-utils >/dev/null
+          xmllint --noout buddybackup.plg
+
+      - name: Commit plg and publish release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add buddybackup.plg
+          git commit -m "Release ${VERSION}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          gh release create "${VERSION}" buddybackup.txz buddybackup.plg \
+            --target "$(git rev-parse HEAD)" \
+            --title "${VERSION}" \
+            --notes "Install URL: https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/heads/${GITHUB_REF_NAME}/buddybackup.plg"

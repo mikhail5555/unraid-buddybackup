@@ -13,6 +13,8 @@ $run_dir = "/var/run/buddybackup";
 $tmp_recv_dataset_path = "$run_dir/recv-dest";
 $tmp_incoming_json_path = "$run_dir/incoming.json";
 $incoming_config_path = "$plugin_path/incoming.cfg";
+$dedicated_sshd_dir = "/etc/ssh/buddybackup";
+$dedicated_sshd_authorized_keys = "$dedicated_sshd_dir/authorized_keys";
 
 function ensure_runtime_dir() {
     global $run_dir;
@@ -689,8 +691,15 @@ function ensure_incoming_config_migrated() {
     }
 }
 
+function dedicated_sshd_enabled() {
+    global $plugin_config_path;
+    $plugin_cfg = @parse_ini_file($plugin_config_path, false);
+    return (is_array($plugin_cfg) ? ($plugin_cfg['ReceiveDedicatedSSH'] ?? 'yes') : 'yes') === 'yes';
+}
+
 function sync_incoming_buddies() {
     global $rc, $incoming_config_path, $empath, $tmp_recv_dataset_path, $tmp_incoming_json_path;
+    global $dedicated_sshd_dir, $dedicated_sshd_authorized_keys;
 
     ensure_runtime_dir();
 
@@ -713,6 +722,7 @@ function sync_incoming_buddies() {
     }
 
     if (empty($enabled_buddies)) {
+        passthru($rc . ' stop_dedicated_sshd');
         passthru($rc . ' disable_backups_from_buddy');
         if (file_exists($tmp_recv_dataset_path)) {
             @unlink($tmp_recv_dataset_path);
@@ -730,6 +740,7 @@ function sync_incoming_buddies() {
     }
 
     passthru($rc . ' setup_buddy_user');
+    passthru($rc . ' sync_dedicated_sshd');
 
     $first_dataset = null;
     $key_groups = array();
@@ -790,12 +801,21 @@ function sync_incoming_buddies() {
         $authorized_keys .= 'restrict,command="' . str_replace('"', '\"', $cmd_line) . '" ' . $trimmed_key . "\n";
     }
 
+    // With the dedicated server enabled, keys live only in a root-owned file the buddy cannot edit,
+    // and the buddy-owned file read by the main sshd stays empty.
+    $dedicated_sshd_enabled = dedicated_sshd_enabled();
     $auth_keys_path = "/home/buddybackup/.ssh/authorized_keys";
     if (is_dir("/home/buddybackup/.ssh")) {
-        file_put_contents($auth_keys_path, $authorized_keys);
+        file_put_contents($auth_keys_path, $dedicated_sshd_enabled ? "" : $authorized_keys);
         @chmod($auth_keys_path, 0644);
         @chown($auth_keys_path, 'buddybackup');
         @chgrp($auth_keys_path, 'buddybackup');
+    }
+    if ($dedicated_sshd_enabled && is_dir($dedicated_sshd_dir)) {
+        file_put_contents($dedicated_sshd_authorized_keys, $authorized_keys);
+        @chmod($dedicated_sshd_authorized_keys, 0644);
+        @chown($dedicated_sshd_authorized_keys, 'root');
+        @chgrp($dedicated_sshd_authorized_keys, 'root');
     }
 
     if ($first_dataset !== null) {
@@ -861,6 +881,8 @@ function update() {
         $set_default("BuddysBackupDaysAgoCritical", "30");
         $set_default("UtcTimezone", "no");
         $set_default("AllowUnencryptedRemoteBackups", "no");
+        $set_default("ReceiveDedicatedSSH", "yes");
+        $set_default("ReceiveDedicatedSSHPort", "2222");
 
         if ($any_changed) {
             write_ini($plugin_config_path, $plugin_cfg);
