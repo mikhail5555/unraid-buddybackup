@@ -4,17 +4,17 @@
   <!ENTITY name         "buddybackup">
   <!ENTITY displayName  "ZFS Buddy Backup">
   <!ENTITY author       "Alexander Wester">
-  <!ENTITY version      "2026.11.22">
+  <!ENTITY version      "2026.12.19">
   <!ENTITY launch       "Settings/BuddyBackup">
   <!ENTITY branch       "main">
-  <!ENTITY gitURL       "https://raw.githubusercontent.com/Piratkopia13/unraid-&name;/refs/heads/&branch;">
-  <!ENTITY gitRelURL    "https://github.com/Piratkopia13/unraid-&name;/releases/download/&version;">
+  <!ENTITY gitURL       "https://raw.githubusercontent.com/mikhail5555/unraid-buddybackup/refs/heads/&branch;">
+  <!ENTITY gitRelURL    "https://github.com/mikhail5555/unraid-buddybackup/releases/download/&version;">
   <!ENTITY pluginURL    "&gitURL;/&name;.plg">
 
   <!ENTITY emhttp        "/usr/local/emhttp/plugins/&name;">
   <!ENTITY pkgPath       "/boot/config/plugins/&name;">
   <!ENTITY pkgName       "&name;.txz">
-  <!ENTITY pkgMD5        "ec614ad2b2f6abc5cbf05d2f77a69178">
+  <!ENTITY pkgMD5        "9ad4447bfa27739c3a8f65e4d201404c">
 ]>
 
 <PLUGIN  name="&name;"
@@ -27,7 +27,7 @@
 <CHANGES>
 ##&name;
 
-###Unreleased
+###2026.12.19
 - Add a dedicated SSH server for incoming buddy backups, enabled by default on port 2222 (configurable, unprivileged ports only), so buddies never need access to the main SSH port root logs in on. Buddies must set this port in their backup destination
 - While the dedicated server is enabled, the main SSH server denies the buddybackup user with a global DenyUsers entry, and buddy keys live in a root-owned authorized_keys file
 - Validate every SSH configuration change with sshd -t before applying or reloading it; a rejected change leaves the running configuration untouched

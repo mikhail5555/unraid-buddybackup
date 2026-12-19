@@ -514,7 +514,7 @@ _(Configure incoming backups from your buddies. When enabled, each buddy can rep
 <dl class="buddybackup-form-dl">
     <dt><?=_('Port')?>:</dt>
     <dd>
-        <input type="number" min="1024" max="65535" name="ReceiveDedicatedSSHPort" class="align narrow" value="<?=htmlspecialchars($dedicated_sshd_port)?>" <?=$disabled?>>
+        <input type="number" min="1024" max="65535" name="ReceiveDedicatedSSHPort" class="align" value="<?=htmlspecialchars($dedicated_sshd_port)?>" <?=$disabled?>>
         <div class="buddybackup-field-note"><?=_('Unprivileged port (1024-65535) that differs from the main SSH port. Expose only this port to buddies (e.g. with a Tailscale ACL or firewall rule).')?></div>
     </dd>
 </dl>
