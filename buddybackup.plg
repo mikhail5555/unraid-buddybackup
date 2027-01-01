@@ -4,7 +4,7 @@
   <!ENTITY name         "buddybackup">
   <!ENTITY displayName  "ZFS Buddy Backup">
   <!ENTITY author       "Alexander Wester">
-  <!ENTITY version      "2026.12.19">
+  <!ENTITY version      "2027.01.01">
   <!ENTITY launch       "Settings/BuddyBackup">
   <!ENTITY branch       "main">
   <!ENTITY gitURL       "https://raw.githubusercontent.com/mikhail5555/unraid-buddybackup/refs/heads/&branch;">
@@ -14,7 +14,7 @@
   <!ENTITY emhttp        "/usr/local/emhttp/plugins/&name;">
   <!ENTITY pkgPath       "/boot/config/plugins/&name;">
   <!ENTITY pkgName       "&name;.txz">
-  <!ENTITY pkgMD5        "aef4db60236e5675de3a35e2f74b0ad9">
+  <!ENTITY pkgMD5        "e0b925bd753ec712f7d2105590f230f1">
 ]>
 
 <PLUGIN  name="&name;"
@@ -27,7 +27,7 @@
 <CHANGES>
 ##&name;
 
-###Unreleased
+###2027.01.01
 - Add a "Protect kept snapshots" option to the snapshot retention of each incoming buddy, enabled by default. Before each incoming receive it places a ZFS hold on the daily, weekly, monthly and yearly snapshots already there, so a forced receive (zfs receive -F) can no longer destroy them
 - Add a "Sanoid crontab" setting for pruning incoming buddy snapshots, nightly at 04:00 by default instead of every minute, so disks can stay spun down. Snapshot tasks keep the every-minute schedule
 - Accept every command TrueNAS 25.04 to 27 needs to push snapshots, including the snapshot GUID listing of upcoming 27 releases and dataset names with spaces
