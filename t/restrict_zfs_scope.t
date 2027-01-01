@@ -348,4 +348,30 @@ subtest 'control characters cannot start a second command' => sub {
     assert_allowed('same receive on one line', $script, "zfs recv -F $dataset", @scope);
 };
 
+subtest 'zfs list is free-form inside the buddy dataset only' => sub {
+    my $tempdir = tempdir(CLEANUP => 1);
+    my $script = install_allowlist($tempdir, 'restrict_zfs');
+    my $dataset = 'tank/backups/alice';
+    my @scope = ('--dataset', $dataset);
+
+    for my $options ('', '-r ', '-t snapshot -H ', '-t snapshot -H -o name ', '-H -t all -r -o name,used,userrefs ', '-Hp -d 1 ',
+        '-Hpd 1 -t snapshot ', '-Hrt snapshot ', '-Ho name ', '-rj ', '-S creation -t snapshot ', '-o name,syncoid:sync ') {
+        assert_allowed("options '$options'", $script, "zfs list $options$_", @scope)
+            for $dataset, "$dataset/data", "'$dataset/my data'", "$dataset\@snap";
+        assert_blocked("options '$options' out of scope", $script, "zfs list $options$_", @scope)
+            for 'tank', 'tank/backups', 'tank/backups/bob', "'tank/backups/bob data'", "${dataset}2", 'tank/backups/bob@snap';
+        (my $without_dataset = "zfs list $options") =~ s/ \z//;
+        assert_blocked("options '$options' without a dataset", $script, $without_dataset, @scope);
+    }
+
+    assert_blocked('second dataset out of scope', $script, "zfs list $dataset tank/backups/bob", @scope);
+    assert_blocked('dataset as option value', $script, "zfs list -o name tank/backups/bob", @scope);
+    assert_blocked('dataset hidden before an option', $script, "zfs list tank/backups/bob -r $dataset", @scope);
+    assert_blocked('chained with &&', $script, "zfs list $dataset && id", @scope);
+    assert_blocked('pipe', $script, "zfs list $dataset | sh", @scope);
+    assert_blocked('redirect', $script, "zfs list $dataset > /tmp/x", @scope);
+    assert_blocked('substitution', $script, "zfs list -o \$(id) $dataset", @scope);
+    assert_blocked('newline', $script, "zfs list -H\nid $dataset", @scope);
+};
+
 done_testing();

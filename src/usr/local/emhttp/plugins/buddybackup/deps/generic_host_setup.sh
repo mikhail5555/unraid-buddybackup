@@ -468,6 +468,8 @@ my $COMPRESS_CMD_TAIL = qr/(?:(?:gzip -3|zcat|pigz -(?:\d+|dc)|(?:zstd|zstdmt) -
 my $SAFE_PROP_VAL = qr/(?:'[\w:.\/-]+'|"[\w:.\/-]+"|[\w:.\/-]+)/;
 my $SAFE_O_ASSIGN = qr/(?:(?!mountpoint=|setuid=|exec=|readonly=off)[\w:.-]+=$SAFE_PROP_VAL|'(?!mountpoint=|setuid=|exec=|readonly=off)[\w:.-]+=[\w:.\/-]+'|"(?!mountpoint=|setuid=|exec=|readonly=off)[\w:.-]+=[\w:.\/-]+")/ ;
 my $SHORTOPTSVALS = qr/(?:-(?!o\b|x\b)[A-Za-z0-9]+(?:\s+[a-z0-9:._=\/-]+)?\s+|-x\s+[a-z0-9:._-]+\s+|-o\s+$SAFE_O_ASSIGN\s+)*/;
+# zfs list cannot change anything: every option is fine as long as a dataset in scope is named.
+my $LIST_OPTS = qr/(?:-(?=[A-Za-z])[Hjpr]*(?:d \d+|[oSst] [\w:.-]+(?:,[\w:.-]+)*)? )*/;
 
 my @ALLOWED_COMMANDS = (
     qr/exit(?:\s+\d+)?$REDIRS/,
@@ -483,13 +485,8 @@ my @ALLOWED_COMMANDS = (
     qr/zfs get -Hpd 1 (?:-t (?:snapshot|bookmark) |type,)(?:guid,creation|all) $DATASET$REDIRS/,
     qr/zfs get -H -p (?:-r )?-t filesystem,volume(?: -r)? (?:all|[\w:.-]+(?:,[\w:.-]+)*) $DATASET$REDIRS/,
     qr/zfs get -H -p -t filesystem,volume encryption $POOL$REDIRS/,
-    qr/zfs list -r -j -o name,origin -t filesystem,volume $DATASET$REDIRS/,
-    qr/zfs list -o name,origin -t filesystem,volume -Hr $DATASET$REDIRS/,
-    qr/zfs list -t filesystem,volume -H -o (?:[\w:.-]+(?:,[\w:.-]+)*) -s name (?:-(?:r|d 0) )?$DATASET$REDIRS/,
+    qr/zfs list $LIST_OPTS(?:$DATASET|$DATASET_SNAPSHOT)$REDIRS/,
     qr/zfs allow $DATASET$REDIRS/,
-    qr/zfs list -H -o name,origin,receive_resume_token -t filesystem,volume(?: -r)? $DATASET$REDIRS/,
-    qr/zfs list -t snapshot -H -o (?:name|guid,name) -s (?:name|creation|createtxg)(?: -(?:r|d 1))? $DATASET$REDIRS/,
-    qr/zfs list -H -o name -t snapshot(?: -(?:r|d 1))? $DATASET$REDIRS/,
     qr/zfs get -H -p -o property,value (?:all|[\w:.-]+(?:,[\w:.-]+)*) $DATASET$REDIRS/,
     qr/zfs get -H -o value receive_resume_token $DATASET$REDIRS/,
     qr/zfs (?:set readonly=on|inherit readonly) $DATASET$REDIRS/,
@@ -566,6 +563,10 @@ foreach my $command (split /;/, $unwrapped) {
     if (!$is_allowed) {
         $log_text = "blocked command: $command";
         $last_exit_code = 1;
+        if (!$dry_run) {
+            ( my $printable = $log_text ) =~ s/[[:cntrl:]]/?/g;
+            print STDERR "BuddyBackup: $printable\n";
+        }
     } elsif ($dry_run) {
         $log_text = "would run command: $command";
     } else {

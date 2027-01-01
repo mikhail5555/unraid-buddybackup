@@ -622,6 +622,10 @@ subtest 'exit code propagation' => sub {
 
     my $res_blocked = run_restrict_live('id');
     is($res_blocked->{exit_code}, 1, 'blocked command exits 1');
+    is($res_blocked->{stdout}, '', 'blocked command writes nothing to stdout');
+    is($res_blocked->{stderr}, "BuddyBackup: blocked command: id\n", 'the sender is told what was blocked');
+    is(run_restrict_live("id\n\e[31mred")->{stderr}, "BuddyBackup: blocked command: id??[31mred\n", 'without control characters');
+    is($res_ok->{stderr}, '', 'an allowed command adds no message');
 
     my $res_zfs_nonexistent = run_restrict_live(
         q{sh -c 'PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin zfs get -H -p -t filesystem,volume type nonexistent/test/dataset 2>&1'}

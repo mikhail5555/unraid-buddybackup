@@ -363,6 +363,8 @@ By default buddies connect to a dedicated SSH server on port `2222` instead of U
 - **Enable** (default: `Yes`): When `Yes`, BuddyBackup starts a second `sshd` (process name `buddybackup-ssh`) while at least one buddy is enabled. It only accepts the `buddybackup` user, with public keys from the root-owned `/etc/ssh/buddybackup/authorized_keys`, so every login still goes through `restrict_zfs`. Root login, passwords, TTYs, forwarding and SFTP are disabled. While enabled, the main SSH server keeps the `buddybackup` account but a global `DenyUsers buddybackup` line at the top of its `sshd_config` blocks it. When `No`, that line is removed and buddies use the main SSH server as before.
 - **Port** (default: `2222`): An unprivileged port (`1024`–`65535`) that differs from the main SSH port. Buddies set this as the **SSH port** of their backup destination. Expose only this port to buddies, e.g. with a Tailscale ACL or firewall rule.
 
+Buddies can only run the commands that backups need. To look at their own data by hand, they can use `zfs list` with any options, as long as they name their dataset, e.g. `zfs list -r -t all tank/buddy_backups`. Anything else is refused with `BuddyBackup: blocked command: ...`, which also appears in the system log.
+
 The host key is generated once and stored on the flash drive (`/boot/config/plugins/buddybackup/dedicated_sshd_host_ed25519_key`), so buddies keep a stable host key across reboots. The server listens on all interfaces. Every change to either SSH configuration is checked with `sshd -t` before it is applied or reloaded; a rejected change leaves the running configuration untouched. Errors (invalid port, port in use, rejected configuration) are reported as notifications and in the **Log** tab.
 
 > [!NOTE]
