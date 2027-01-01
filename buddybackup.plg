@@ -4,7 +4,7 @@
   <!ENTITY name         "buddybackup">
   <!ENTITY displayName  "ZFS Buddy Backup">
   <!ENTITY author       "Alexander Wester">
-  <!ENTITY version      "2027.01.01">
+  <!ENTITY version      "2027.01.01a">
   <!ENTITY launch       "Settings/BuddyBackup">
   <!ENTITY branch       "main">
   <!ENTITY gitURL       "https://raw.githubusercontent.com/mikhail5555/unraid-buddybackup/refs/heads/&branch;">
@@ -14,7 +14,7 @@
   <!ENTITY emhttp        "/usr/local/emhttp/plugins/&name;">
   <!ENTITY pkgPath       "/boot/config/plugins/&name;">
   <!ENTITY pkgName       "&name;.txz">
-  <!ENTITY pkgMD5        "e0b925bd753ec712f7d2105590f230f1">
+  <!ENTITY pkgMD5        "847fd46e47d8350c9c32a77bd997ef9e">
 ]>
 
 <PLUGIN  name="&name;"
@@ -27,7 +27,7 @@
 <CHANGES>
 ##&name;
 
-###Unreleased
+###2027.01.01a
 - Let buddies run zfs list with any options on their own dataset, and tell them when a command is blocked
 
 ###2027.01.01
