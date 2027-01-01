@@ -13,6 +13,7 @@ $run_dir = "/var/run/buddybackup";
 $tmp_recv_dataset_path = "$run_dir/recv-dest";
 $tmp_incoming_json_path = "$run_dir/incoming.json";
 $incoming_config_path = "$plugin_path/incoming.cfg";
+$protected_snapshots_path = "$plugin_path/protected_snapshots.list";
 $dedicated_sshd_dir = "/etc/ssh/buddybackup";
 $dedicated_sshd_authorized_keys = "$dedicated_sshd_dir/authorized_keys";
 
@@ -790,14 +791,10 @@ function sync_incoming_buddies() {
         }
     }
 
+    $protection = desired_snapshot_protection();
     $authorized_keys = "";
     foreach ($key_groups as $trimmed_key => $group) {
-        $primary_uid = $group['uids'][0];
-        $dataset_flags = "";
-        foreach ($group['datasets'] as $ds) {
-            $dataset_flags .= " --dataset " . escapeshellarg($ds);
-        }
-        $cmd_line = "$empath/deps/restrict_zfs" . $dataset_flags . " --uid " . escapeshellarg($primary_uid);
+        $cmd_line = incoming_forced_command($group['uids'][0], $group['datasets'], $protection);
         $authorized_keys .= 'restrict,command="' . str_replace('"', '\"', $cmd_line) . '" ' . $trimmed_key . "\n";
     }
 
@@ -883,6 +880,7 @@ function update() {
         $set_default("AllowUnencryptedRemoteBackups", "no");
         $set_default("ReceiveDedicatedSSH", "yes");
         $set_default("ReceiveDedicatedSSHPort", "2222");
+        $set_default("ReceiveSanoidCron", "0 4 * * *");
 
         if ($any_changed) {
             write_ini($plugin_config_path, $plugin_cfg);
@@ -917,6 +915,7 @@ function update() {
     update_backups_from_config();
 
     sync_incoming_buddies();
+    sync_snapshot_protection();
 }
 
 function disable_sanoid_cron() {
@@ -958,6 +957,8 @@ function update_sanoid_conf() {
                     $sanoid_conf_content .= "    weekly = ".($buddy['weekly'] ?? 4)."\n";
                     $sanoid_conf_content .= "    monthly = ".($buddy['monthly'] ?? 3)."\n";
                     $sanoid_conf_content .= "    yearly = ".($buddy['yearly'] ?? 0)."\n";
+                    $sanoid_conf_content .= "    pre_pruning_script = $rc release_pruned_snapshot_hold\n";
+                    $sanoid_conf_content .= "    script_timeout = 30\n";
                     $sanoid_conf_content .= "    autosnap = no\n";
                     $sanoid_conf_content .= "    autoprune = yes\n";
                     $sanoid_conf_content .= "    recursive = yes\n";
@@ -1069,6 +1070,115 @@ function update_sanoid_conf() {
     ENSURE_SUCCESS(file_put_contents($sanoid_config_path, $sanoid_conf_content)!==false);
 }
 
+// Hourly snapshots are never protected: the sender may prune its newest one before the next
+// backup, and only a forced receive can then replace it here.
+function protected_snapshot_types($buddy) {
+    $kept_by_default = array('daily' => 7, 'weekly' => 4, 'monthly' => 3, 'yearly' => 0);
+    $types = array();
+    foreach ($kept_by_default as $type => $default) {
+        if ((int)($buddy[$type] ?? $default) > 0) {
+            $types[] = $type;
+        }
+    }
+    return $types;
+}
+
+function desired_snapshot_protection() {
+    global $incoming_config_path;
+
+    $incoming_cfg = file_exists($incoming_config_path) ? parse_ini_file($incoming_config_path, true) : array();
+    $protection = array();
+    foreach (is_array($incoming_cfg) ? $incoming_cfg : array() as $buddy) {
+        $dataset = trim($buddy['destination_dataset'] ?? '');
+        if (($buddy['enable'] ?? '') !== 'yes' || !is_valid_zfs_dataset_name($dataset) || isset($protection[$dataset])) {
+            continue;
+        }
+        $types = (($buddy['protect_snapshots'] ?? 'yes') === 'no') ? array() : protected_snapshot_types($buddy);
+        if (!empty($types)) {
+            $protection[$dataset] = $types;
+        }
+    }
+    return $protection;
+}
+
+function incoming_forced_command($uid, $datasets, $protection) {
+    global $empath;
+
+    $holds = '';
+    $scope = '';
+    foreach ($datasets as $dataset) {
+        $scope .= ' --dataset ' . escapeshellarg($dataset);
+        if (isset($protection[$dataset])) {
+            $holds .= ' --hold ' . escapeshellarg($dataset . '=' . implode(',', $protection[$dataset]));
+        }
+    }
+    $restricted = "$empath/deps/restrict_zfs$scope --uid " . escapeshellarg($uid);
+    return $holds === '' ? $restricted : "$empath/scripts/hold_before_receive$holds $restricted";
+}
+
+// The list names every dataset that may carry holds, so they can be released once it is no
+// longer protected. Runs after authorized_keys is written: until then a receive adds new holds.
+function sync_snapshot_protection() {
+    global $rc;
+    global $protected_snapshots_path;
+
+    $protected = array_keys(desired_snapshot_protection());
+    $listed = @file($protected_snapshots_path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: array();
+    $still_held = array();
+    foreach (array_diff($listed, $protected) as $dataset) {
+        passthru(build_shell_command(array($rc, 'release_dataset_snapshot_holds', $dataset)), $release_rc);
+        if ($release_rc !== 0) {
+            $still_held[] = $dataset;
+            BB_WARN("Could not release all snapshot holds on '$dataset'. Retrying at the next settings change or reboot.");
+        }
+    }
+
+    $datasets = array_merge($protected, $still_held);
+    if (empty($datasets)) {
+        @unlink($protected_snapshots_path);
+    } else if ($datasets !== $listed) {
+        ENSURE_SUCCESS(file_put_contents($protected_snapshots_path, implode("\n", $datasets) . "\n") !== false);
+    }
+}
+
+function is_valid_cron_schedule($schedule) {
+    $ranges = array(array(0, 59), array(0, 23), array(1, 31), array(1, 12), array(0, 7));
+    $fields = explode(' ', $schedule);
+    if (count($fields) !== count($ranges)) {
+        return false;
+    }
+    foreach ($fields as $i => $field) {
+        foreach (explode(',', $field) as $part) {
+            if (!preg_match('/^(?:\*|(\d+)(?:-(\d+))?)(?:\/[1-9]\d*)?$/D', $part, $numbers)) {
+                return false;
+            }
+            foreach (array_filter(array_slice($numbers, 1), 'strlen') as $number) {
+                if ($number < $ranges[$i][0] || $number > $ranges[$i][1]) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// Snapshot tasks need the minute ticker for their schedules and hooks. Pruning buddy snapshots
+// alone does not, and a nightly run lets the disks stay spun down for the rest of the day.
+function sanoid_cron_schedule($plugin_cfg) {
+    global $extra_sanoid_config_path;
+    if (file_exists_and_not_empty($extra_sanoid_config_path)) {
+        return '* * * * *';
+    }
+
+    $default = '0 4 * * *';
+    $schedule = preg_replace('/\s+/', ' ', trim($plugin_cfg['ReceiveSanoidCron'] ?? $default));
+    if (!is_valid_cron_schedule($schedule)) {
+        BB_WARN("Invalid Sanoid crontab '$schedule'. Using '$default' instead.");
+        return $default;
+    }
+    return $schedule;
+}
+
 function enable_sanoid_cron() {
     global $sanoid_cron_path;
     global $sanoid_bin;
@@ -1084,7 +1194,7 @@ function enable_sanoid_cron() {
     $tz = ($plugin_cfg["UtcTimezone"] == "yes") ? "TZ=UTC" : "";
     $command_env = "PATH=$buddybackup_path" . ($tz !== "" ? " $tz" : "");
     $cron_content = "# Generated cron settings for plugin buddybackup\n";
-    $cron_content .= "* * * * * flock -n /var/lock/buddybackup-sanoid-cron -c \"$command_env $rc run_sanoid_cron --force-update --configdir=$plugin_path --cron\" 2>&1 | $log_script\n";
+    $cron_content .= sanoid_cron_schedule($plugin_cfg) . " flock -n /var/lock/buddybackup-sanoid-cron -c \"$command_env $rc run_sanoid_cron --force-update --configdir=$plugin_path --cron\" 2>&1 | $log_script\n";
     ENSURE_SUCCESS(file_put_contents($sanoid_cron_path, $cron_content)!==false);
     BB_VERBOSE("Created $sanoid_cron_path");
     passthru("/usr/local/sbin/update_cron");

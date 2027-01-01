@@ -318,7 +318,7 @@ mysql -e 'UNLOCK TABLES;' || true
 ```
 
 > [!NOTE]
-> Sanoid runs automatically every minute (`* * * * *`) via cron with `--force-update` whenever snapshot or incoming buddy tasks are enabled, refreshing snapshot state directly from ZFS on each run.
+> Sanoid runs via cron with `--force-update`, refreshing snapshot state directly from ZFS on each run: every minute (`* * * * *`) when at least one snapshot task is configured, or on the **Sanoid crontab** of **Buddy's Backups** (default: nightly at 04:00) when it just prunes incoming buddy snapshots, so disks can stay spun down.
 
 ---
 
@@ -347,6 +347,14 @@ Configures your Unraid server to receive incoming backups from buddies or extern
   > [!WARNING]
   > Disabling immutability allows received datasets to mount directly into `/mnt/...`, enables write access, and allows binary execution. Only disable this if you fully trust the sender and understand the security and data integrity risks.
 - **Snapshot retention**: Local Sanoid policy for how long to keep your buddy's snapshots (Hourly, Daily, Weekly, Monthly, Yearly).
+  - **Protect kept snapshots** (default: `Yes`): Places a ZFS hold (`buddybackup_retention`) on received daily, weekly, monthly and yearly `autosnap_*` snapshots whose retention is above 0. Every Syncoid backup uses `zfs receive -F`, which can destroy newer snapshots on this server even though `zfs destroy` is blocked. ZFS refuses to destroy held snapshots, and the buddy cannot release the hold.
+  - Holds are placed right before each incoming receive starts. If a hold cannot be placed, the receive is refused. Sanoid releases the hold right before pruning a snapshot. Hourly snapshots and snapshots without the `autosnap_` name are not protected.
+  - Switching this to `No`, disabling or removing the buddy, or uninstalling the plugin releases the holds. Until then `zfs destroy` on these snapshots fails with *"dataset is busy"*.
+  - If a buddy no longer has the newest protected snapshot (for example after rolling back their dataset), their backups fail. Set the option to `No`, let one backup run, then set it back to `Yes`.
+
+#### Snapshot pruning
+
+- **Sanoid crontab** (default: `0 4 * * *`): When Sanoid applies the snapshot retention of all buddies, as a five-field cron expression with numbers only (`*`, lists, ranges and steps are allowed), in the server's local time. Expired snapshots stay until the next run. Every run reads all snapshots and can spin up disks. An invalid expression falls back to the default. While at least one snapshot task is configured, Sanoid runs every minute and this setting is ignored. The page shows the active schedule.
 
 #### Dedicated SSH server
 

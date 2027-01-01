@@ -553,6 +553,40 @@ run_snapshot_post_hook_and_trigger() {
     return 0
 }
 
+release_snapshot_hold() {
+    local snapshot="$1"
+    if zfs holds -H "${snapshot}" 2>/dev/null | awk -F'\t' -v tag="${snapshot_hold_tag}" '$2 == tag { found = 1 } END { exit !found }'; then
+        zfs release "${snapshot_hold_tag}" "${snapshot}"
+    fi
+}
+
+release_dataset_snapshot_holds() {
+    local dataset="$1"
+    if ! zfs list -H -o name "${dataset}" >/dev/null 2>&1; then
+        # A destroyed dataset has nothing left to release; an offline pool has to be retried.
+        zpool list -H -o name "${dataset%%/*}" >/dev/null 2>&1
+        return
+    fi
+
+    local snapshot hold_count failed=0
+    while IFS=$'\t' read -r snapshot hold_count; do
+        [[ "${hold_count}" == "0" ]] && continue
+        release_snapshot_hold "${snapshot}" || failed=1
+    done < <(zfs list -t snapshot -H -o name,userrefs -r "${dataset}" 2>/dev/null)
+    return "${failed}"
+}
+
+release_all_snapshot_holds() {
+    [[ -s "${protected_snapshots_path}" ]] || return 0
+
+    local dataset
+    while IFS= read -r dataset || [[ -n "${dataset}" ]]; do
+        [[ -n "${dataset}" ]] || continue
+        release_dataset_snapshot_holds "${dataset}" || logger -t "${plugin}" "Could not release all snapshot holds on '${dataset}'"
+    done < "${protected_snapshots_path}"
+    rm -f "${protected_snapshots_path}"
+}
+
 run_sanoid_cron() {
     local unraid_version_file="${BUDDYBACKUP_UNRAID_VERSION_FILE:-/etc/unraid-version}"
     local var_ini_file="${BUDDYBACKUP_VAR_INI_FILE:-/var/local/emhttp/var.ini}"
@@ -638,7 +672,7 @@ run_sanoid_cron() {
     export PATH="${PATH:-/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin}:/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin"
     trap - EXIT INT TERM HUP
     # Always pass --force-update so sanoid refreshes its snapshot cache from ZFS
-    # on every 1-minute cron run (Issue #41).
+    # on every cron run (Issue #41).
     exec "${sanoid_bin}" --force-update "${sanoid_args[@]}"
 }
 
@@ -1003,7 +1037,7 @@ allow_buddy_dataset() {
         return 0
     fi
     # note: this spins up disk
-    zfs allow -u "${username}" create,mount,receive,send,readonly "${dataset}" >/dev/null 2>&1
+    zfs allow -u "${username}" create,mount,receive,send,readonly,hold "${dataset}" >/dev/null 2>&1
 
     # Only apply mountpoint and readonly settings if dataset is a sub-dataset (contains a slash).
     # Never apply mountpoint=none or readonly=on to a bare pool/disk root (e.g. "disk1" or "tank"),
@@ -2818,6 +2852,7 @@ uninstall() {
     stop_dedicated_sshd
     disable_backups_from_buddy
     remove_cron_files
+    release_all_snapshot_holds
     clear_known_hosts
     rm -rf /var/run/buddybackup >/dev/null 2>&1 || true
     rm -f /tmp/buddybackup* >/dev/null 2>&1 || true
@@ -2861,6 +2896,8 @@ dedicated_sshd_host_key="${dedicated_sshd_dir}/ssh_host_ed25519_key"
 dedicated_sshd_host_key_store="${plugin_path}/dedicated_sshd_host_ed25519_key"
 dedicated_sshd_pidfile="/var/run/buddybackup-sshd.pid"
 unraid_ident_cfg="/boot/config/ident.cfg"
+protected_snapshots_path="${plugin_path}/protected_snapshots.list"
+snapshot_hold_tag="buddybackup_retention"
 empath="${empath:-/usr/local/emhttp/plugins/buddybackup}"
 sanoid_bin="${sanoid_bin:-${empath}/deps/sanoid}"
 syncoid_bin="${empath}/deps/syncoid"
@@ -2928,6 +2965,14 @@ case "$1" in
     ('stop_dedicated_sshd')
         stop_dedicated_sshd
     ;;
+    ('release_pruned_snapshot_hold')
+        release_snapshot_hold "${SANOID_TARGET}@${SANOID_SNAPNAME}"
+        exit $?
+    ;;
+    ('release_dataset_snapshot_holds')
+        release_dataset_snapshot_holds "${2}"
+        exit $?
+    ;;
     ('clear_known_hosts')
         clear_known_hosts
     ;;
@@ -2935,5 +2980,5 @@ case "$1" in
 		uninstall
 	;;
 	(*)
-        echo "usage $0 update|run_sanoid_cron|preflight_send_backup|send_backup|send_local_backup|create_snapshot_and_send|run_snapshot_post_hook_and_trigger|test_connection|test_generic_connection|get_available_snapshots|get_buddy_used_size|restore_snapshot|setup_buddy_user|allow_buddy_dataset|enable_backups_from_buddy|disable_backups_from_buddy|sync_dedicated_sshd|stop_dedicated_sshd|clear_known_hosts|uninstall"
+        echo "usage $0 update|run_sanoid_cron|preflight_send_backup|send_backup|send_local_backup|create_snapshot_and_send|run_snapshot_post_hook_and_trigger|test_connection|test_generic_connection|get_available_snapshots|get_buddy_used_size|restore_snapshot|setup_buddy_user|allow_buddy_dataset|enable_backups_from_buddy|disable_backups_from_buddy|sync_dedicated_sshd|stop_dedicated_sshd|release_pruned_snapshot_hold|release_dataset_snapshot_holds|clear_known_hosts|uninstall"
 esac

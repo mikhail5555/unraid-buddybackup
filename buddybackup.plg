@@ -27,6 +27,10 @@
 <CHANGES>
 ##&name;
 
+###Unreleased
+- Add a "Protect kept snapshots" option to the snapshot retention of each incoming buddy, enabled by default. Before each incoming receive it places a ZFS hold on the daily, weekly, monthly and yearly snapshots already there, so a forced receive (zfs receive -F) can no longer destroy them
+- Add a "Sanoid crontab" setting for pruning incoming buddy snapshots, nightly at 04:00 by default instead of every minute, so disks can stay spun down. Snapshot tasks keep the every-minute schedule
+
 ###2026.12.19
 - Add a dedicated SSH server for incoming buddy backups, enabled by default on port 2222 (configurable, unprivileged ports only), so buddies never need access to the main SSH port root logs in on. Buddies must set this port in their backup destination
 - While the dedicated server is enabled, the main SSH server denies the buddybackup user with a global DenyUsers entry, and buddy keys live in a root-owned authorized_keys file

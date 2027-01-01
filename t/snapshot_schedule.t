@@ -63,7 +63,7 @@ my $page = slurp($snap_page);
 # ---------------------------------------------------------------------------
 subtest 'static assertions on scheduling, cron, and WebGUI code' => sub {
     # 1-minute ticker with --force-update (avoids stale/incomplete sanoid cache duplicates, Issue #41)
-    like($php, qr/\*\s+\*\s+\*\s+\*\s+\*\s+flock\s+-n\s+\/var\/lock\/buddybackup-sanoid-cron/, 'uses 1-minute cron ticker (* * * * *)');
+    like($php, qr/sanoid_cron_schedule\(\$plugin_cfg\) \. " flock\s+-n\s+\/var\/lock\/buddybackup-sanoid-cron/, 'cron schedule depends on the configured tasks');
     like($php, qr/--force-update/, 'includes --force-update flag');
     unlike($php, qr/--cache-ttl=60/, 'does not retain --cache-ttl=60 flag');
     unlike($php, qr/\*\/15\s+\*\s+\*\s+\*\s+\*\s+flock.*buddybackup-sanoid-cron/, 'does not retain legacy 15-minute cron ticker');
@@ -146,7 +146,7 @@ PHP
         like($out, qr/ALL_NORM_CASES_PASSED/, 'all snapshot time normalization cases passed');
     };
 
-    subtest 'behavioral: enable_sanoid_cron() 1-minute ticker generation' => sub {
+    subtest 'behavioral: enable_sanoid_cron() schedule generation' => sub {
         my $workdir = tempdir(CLEANUP => 1);
         my $plugin_cfg = File::Spec->catfile($workdir, 'plugin.cfg');
         my $cron_file  = File::Spec->catfile($workdir, 'sanoid.cron');
@@ -156,6 +156,8 @@ PHP
         print $pfh "UtcTimezone=\"no\"\n";
         close $pfh;
 
+        my $snapshot_tasks = File::Spec->catfile($workdir, 'extra_sanoid.cfg');
+
         open my $tfh, '>', $test_php or die "Cannot write $test_php: $!";
         print $tfh <<"PHP";
 <?php
@@ -163,6 +165,7 @@ PHP
 require_once '$rc_php';
 
 \$sanoid_cron_path = '$cron_file';
+\$extra_sanoid_config_path = '$snapshot_tasks';
 \$sanoid_bin = '/usr/local/emhttp/plugins/buddybackup/deps/sanoid';
 \$buddybackup_path = '/usr/local/emhttp/plugins/buddybackup';
 \$plugin_path = '$workdir';
@@ -177,6 +180,27 @@ ob_end_clean();
 echo file_get_contents('$cron_file');
 PHP
         close $tfh;
+
+        my $nightly = `php "$test_php" 2>&1`;
+        like($nightly, qr/^0 4 \* \* \* flock -n \/var\/lock\/buddybackup-sanoid-cron/m, 'runs nightly without snapshot tasks');
+
+        my $with_schedule = sub {
+            my ($schedule) = @_;
+            open my $cfh, '>', $plugin_cfg or die "Cannot write $plugin_cfg: $!";
+            print $cfh "UtcTimezone=\"no\"\nReceiveSanoidCron=\"$schedule\"\n";
+            close $cfh;
+            my ($active) = `php "$test_php" 2>&1` =~ /^(\S.*?) flock /m;
+            return $active;
+        };
+        is($with_schedule->($_), $_, "configured schedule is used: $_")
+            for '30 5 * * *', '*/15 * * * *', '0 0,12 1-15 */2 0-7', '59 23 31 12 7';
+        is($with_schedule->('  15   3 * * * '), '15 3 * * *', 'extra spaces are removed');
+        is($with_schedule->($_), '0 4 * * *', "invalid schedule falls back to the default: '$_'")
+            for '', '* * * *', '* * * * * *', '60 4 * * *', '0 24 * * *', '0 4 0 * *', '0 4 * 13 *', '0 4 * * 8', '*/0 4 * * *', '0 4 * * MON', '0 4 * * *;reboot', '@daily';
+
+        open my $sfh, '>', $snapshot_tasks or die "Cannot write $snapshot_tasks: $!";
+        print $sfh "[task]\ndataset=\"tank/appdata\"\n";
+        close $sfh;
 
         my $generated = `php "$test_php" 2>&1`;
         ok($generated, 'enable_sanoid_cron generated cron file');

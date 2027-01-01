@@ -1,0 +1,45 @@
+#!/bin/bash
+# Forced SSH command for incoming buddies, in front of restrict_zfs:
+#   hold_before_receive --hold '<dataset>=<type>[,<type>...]' ... <command> [args...]
+#
+# A forced receive (zfs receive -F, used by every syncoid run) destroys snapshots newer than
+# the incremental base without needing the destroy permission. ZFS refuses to destroy held ones,
+# so every kept snapshot is held before a receive starts. Buddies cannot release the holds.
+
+export PATH="/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin:${PATH}"
+hold_tag="buddybackup_retention"
+
+hold_kept_snapshots() {
+    local dataset="$1" types="$2" snapshots snapshot hold_count
+    zfs list -H -o name "${dataset}" >/dev/null 2>&1 || return 0
+    snapshots=$(zfs list -t snapshot -H -o name,userrefs -r "${dataset}" 2>/dev/null) || return 1
+
+    while IFS=$'\t' read -r snapshot hold_count; do
+        [[ "${hold_count}" == "0" && "${snapshot}" =~ @autosnap_.*_(${types//,/|})$ ]] || continue
+        zfs hold "${hold_tag}" "${snapshot}" >/dev/null 2>&1 && continue
+        # Harmless if it was pruned or held by a parallel receive in the meantime.
+        [[ "$(zfs get -H -o value userrefs "${snapshot}" 2>/dev/null)" == "0" ]] && return 1
+    done <<< "${snapshots}"
+    return 0
+}
+
+protections=()
+while [[ "$1" == "--hold" ]]; do
+    protections+=("$2")
+    shift 2
+done
+
+if [[ "${SSH_ORIGINAL_COMMAND}" == *"zfs receive"* || "${SSH_ORIGINAL_COMMAND}" == *"zfs recv"* ]]; then
+    for protection in "${protections[@]}"; do
+        dataset="${protection%=*}"
+        # stdin carries the backup stream
+        if ! hold_kept_snapshots "${dataset}" "${protection##*=}" </dev/null; then
+            error="BuddyBackup: could not protect the existing snapshots of '${dataset}', receive refused"
+            logger -t buddybackup "${error}"
+            echo "${error}" >&2
+            exit 1
+        fi
+    done
+fi
+
+exec "$@"

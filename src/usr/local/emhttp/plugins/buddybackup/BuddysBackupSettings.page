@@ -451,6 +451,14 @@ _(Configure incoming backups from your buddies. When enabled, each buddy can rep
                       </div>
                     </div>
                     <div class="buddybackup-field-note"><?=_('Sanoid policy for how many snapshots containing this buddy\'s backup should be kept.')?></div>
+                    <div style="margin-top: 10px;">
+                      <label><?=_('Protect kept snapshots:')?></label>
+                      <select name="protect_snapshots" <?=$disabled?>>
+                        <?=mk_option($data['protect_snapshots'] ?? 'yes', "yes", _("Yes"));?>
+                        <?=mk_option($data['protect_snapshots'] ?? 'yes', "no", _("No"));?>
+                      </select>
+                    </div>
+                    <div class="buddybackup-field-note"><?=_('Recommended. Places a ZFS hold on received daily, weekly, monthly and yearly snapshots for as long as this policy keeps them, so your buddy (or someone who took over their server) cannot overwrite them with a forced receive. Hourly snapshots are not protected.')?></div>
                   </dd>
                 </dl>
 
@@ -480,6 +488,35 @@ _(Configure incoming backups from your buddies. When enabled, each buddy can rep
 <div id="buddybackup-buddy-entry-template" style="display:none;">
     <?php buddy_entry("", null); ?>
 </div>
+
+<?php
+  $sanoid_cron_file = (string)@file_get_contents("/boot/config/plugins/$plugin/sanoid.cron");
+  $active_sanoid_cron = preg_match('/^(\S+(?: \S+){4}) flock /m', $sanoid_cron_file, $sanoid_cron_match) ? $sanoid_cron_match[1] : '';
+?>
+<form id="buddybackup-sanoid-cron" method="POST" action="/update.php" target="progressFrame" style="margin-top: 20px;">
+<input type="hidden" name="#file" value="<?=$plugin?>/<?=$plugin?>.cfg" <?=$disabled?>>
+<input type="hidden" name="#command" value="<?=$rc_script?>" <?=$disabled?>>
+<input type="hidden" name="#arg[1]" value="update" <?=$disabled?>>
+
+<div class="buddybackup-col-header"><?=_('Snapshot pruning')?></div>
+
+<dl class="buddybackup-form-dl">
+    <dt><?=_('Sanoid crontab')?>:</dt>
+    <dd>
+        <input type="text" name="ReceiveSanoidCron" class="align" value="<?=htmlspecialchars($cfg['ReceiveSanoidCron'] ?? '0 4 * * *')?>" placeholder="0 4 * * *" <?=$disabled?>>
+        <div class="buddybackup-field-note"><?=_('When Sanoid applies the snapshot retention of all buddies, as a cron expression with numbers only. Every run reads all snapshots and can spin up disks. While snapshot tasks are configured, Sanoid runs every minute and this setting is ignored.')?></div>
+        <?php if ($active_sanoid_cron !== ''): ?>
+        <div class="buddybackup-field-note"><?=sprintf(_('Active schedule: %s'), '<code>'.htmlspecialchars($active_sanoid_cron).'</code>')?></div>
+        <?php endif; ?>
+    </dd>
+</dl>
+
+<div class="buddybackup-card-actions" style="margin-top: 12px;">
+    <div class="buddybackup-card-actions-left">
+        <input type="submit" name="#apply" value="<?=_('Apply')?>" <?=$disabled?>>
+    </div>
+</div>
+</form>
 
 <?php
   $dedicated_sshd_enabled = ($cfg['ReceiveDedicatedSSH'] ?? 'yes') === 'yes';
