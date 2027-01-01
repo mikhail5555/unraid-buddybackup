@@ -488,7 +488,7 @@ my @ALLOWED_COMMANDS = (
     qr/zfs list -t filesystem,volume -H -o (?:[\w:.-]+(?:,[\w:.-]+)*) -s name (?:-(?:r|d 0) )?$DATASET$REDIRS/,
     qr/zfs allow $DATASET$REDIRS/,
     qr/zfs list -H -o name,origin,receive_resume_token -t filesystem,volume(?: -r)? $DATASET$REDIRS/,
-    qr/zfs list -t snapshot -H -o name -s (?:name|creation)(?: -(?:r|d 1))? $DATASET$REDIRS/,
+    qr/zfs list -t snapshot -H -o (?:name|guid,name) -s (?:name|creation|createtxg)(?: -(?:r|d 1))? $DATASET$REDIRS/,
     qr/zfs list -H -o name -t snapshot(?: -(?:r|d 1))? $DATASET$REDIRS/,
     qr/zfs get -H -p -o property,value (?:all|[\w:.-]+(?:,[\w:.-]+)*) $DATASET$REDIRS/,
     qr/zfs get -H -o value receive_resume_token $DATASET$REDIRS/,
@@ -517,6 +517,7 @@ my @ALLOWED_COMMANDS = (
 
 sub check_allowed {
     my ($command) = @_;
+    return 0 if $command =~ /[[:cntrl:]]/;
     foreach my $regex (@ALLOWED_COMMANDS) {
         return 1 if $command =~ /^$regex$/;
     }
@@ -532,6 +533,7 @@ sub unwrap_command {
         my $inner = $1;
         $inner =~ s/'\\'''/'/g; # unescape fixture '\''
         $inner =~ s/'\\'\''/'/g; # unescape standard POSIX '\''
+        $inner =~ s/'"'"'/'/g; # unescape Python shlex.quote (TrueNAS zettarepl)
         # TrueNAS / Paramiko wrapper format: PATH=$PATH:... <actual_cmd> 2>&1
         $inner =~ s/^PATH=(?:\$PATH|(?:\/[a-zA-Z0-9_.-]+)+):\S+\s+//;
         $inner =~ s/^\s+|\s+$//g;

@@ -325,4 +325,27 @@ subtest 'unified post-receive hook triggers on successful receive' => sub {
     }
 };
 
+subtest 'control characters cannot start a second command' => sub {
+    my $tempdir = tempdir(CLEANUP => 1);
+    my $script = install_allowlist($tempdir, 'restrict_zfs');
+    my $dataset = 'tank/backups/alice';
+    my @scope = ('--dataset', $dataset);
+    my $path = 'PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin';
+
+    assert_blocked('newline in receive options', $script, "zfs recv -F\nbash -s $dataset", @scope);
+    assert_blocked('newline after receive', $script, "zfs receive\n-s bash $dataset", @scope);
+    assert_blocked('newline in a pipeline', $script, "mbuffer  -q -s 128k -m 16M |\nzfs receive -F\nbash -s $dataset", @scope);
+    assert_blocked('newline between snapshots', $script, "zfs send -w -i $dataset\@a\n$dataset\@b", @scope);
+    assert_blocked('carriage return', $script, "zfs recv -F\r$dataset", @scope);
+    assert_blocked('tab', $script, "zfs recv -F\t$dataset", @scope);
+
+    for my $wrapped ("sh -c '$path zfs recv -F\nbash -s $dataset 2>&1'", "sh -c \"$path zfs recv -F\nbash -s $dataset 2>&1\"") {
+        my $result = run_restrict($script, $wrapped, @scope);
+        like($result->{stderr}, qr/^blocked command: /, 'blocked inside sh -c');
+        unlike($result->{stderr}, qr/would run/, 'and nothing runs');
+    }
+
+    assert_allowed('same receive on one line', $script, "zfs recv -F $dataset", @scope);
+};
+
 done_testing();

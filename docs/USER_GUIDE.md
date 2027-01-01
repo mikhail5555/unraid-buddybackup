@@ -476,7 +476,7 @@ Your Unraid server acts as the secure receiver.
 Under **Tools → ZFS Buddy Backup → Buddy's Backups**, configure a buddy with a **Destination parent dataset** (e.g. `disk1/buddy_backups`) and your desired **Snapshot retention** policy.
 
 #### 2. Configure TrueNAS SCALE (WebGUI Sender)
-1. **SSH Connection**: In **Credentials → Backup Credentials → SSH Connections**, create a connection (Host: Unraid IP, Port: `22`, User: `buddybackup`). Paste the public key into Unraid's **Buddy's Backups**.
+1. **SSH Connection**: In **Credentials → Backup Credentials → SSH Connections**, create a connection (Host: Unraid IP, Port: `2222` or your **Dedicated SSH server** port, User: `buddybackup`). Paste the public key into Unraid's **Buddy's Backups**.
 2. **Periodic Snapshot Task**: In **Data Protection → Periodic Snapshot Tasks**, set the naming schema to:
    ```
    autosnap_%Y-%m-%d_%H:%M:%S_daily
@@ -487,6 +487,11 @@ Under **Tools → ZFS Buddy Backup → Buddy's Backups**, configure a buddy with
    - ⚠️ **Use Sudo For ZFS Commands**: Must be **DISABLED** (Unraid blocks sudo).
    - ⚠️ **Snapshot Retention Policy**: Set to **"None"** (TrueNAS must not execute `zfs destroy` on Unraid; Unraid Sanoid manages retention).
    - **Read-Only**: Leave set to **"Set"** or **"Ignore"**.
+   - **Transport**: **SSH**. SSH+NETCAT runs Python on the receiver and is blocked.
+   - **Stream Compression**: **Disabled**. TrueNAS wraps compressed streams in a shell script, which is blocked.
+   - **Encryption**: Leave off, or use **Inherit**. Setting a new key needs SFTP, which is not available. Already encrypted source datasets are sent raw.
+   - **Replication from scratch**: Leave off. It needs `zfs destroy`, which is blocked.
+   - Type the destination dataset by hand. Browsing lists every dataset on the server and is blocked.
 
 #### 3. Configure Proxmox VE / Debian (CLI Sender)
 1. Generate an SSH keypair on the Linux host:
@@ -496,7 +501,7 @@ Under **Tools → ZFS Buddy Backup → Buddy's Backups**, configure a buddy with
 2. Paste `/root/.ssh/id_buddybackup.pub` into Unraid's **Buddy's Backups**.
 3. Push snapshots with `syncoid`:
    ```bash
-   syncoid --no-privilege-elevation --sshkey=/root/.ssh/id_buddybackup pool/dataset buddybackup@<unraid-ip>:tank/backups/buddy/dataset
+   syncoid --no-privilege-elevation --sshport=2222 --sshkey=/root/.ssh/id_buddybackup pool/dataset buddybackup@<unraid-ip>:tank/backups/buddy/dataset
    ```
    *(Always pass `--no-privilege-elevation`. Sudo is blocked on Unraid).*
 4. Schedule the command via cron or systemd. Older snapshots named `autosnap_*` will be automatically pruned on Unraid according to your retention policy.
